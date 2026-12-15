@@ -1,0 +1,61 @@
+# 在 version.json 補上 releaseDate，讓 Teacher Hub 首頁能即時顯示版號與發布日。
+# 發布日 = 第一個把 version.json 改成目前版號的提交的臺灣日期（與 Teacher Hub 同步程式的規則相同）。
+# 只動 releaseDate 一欄；版號不變就不提交。以 GITHUB_TOKEN 推回 main，不會再觸發本流程。
+name: Stamp release date
+on:
+  push:
+    branches: [main]
+    paths: [version.json]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: stamp-release-date
+  cancel-in-progress: false
+jobs:
+  stamp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compute releaseDate
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, subprocess
+          TW = dt.timezone(dt.timedelta(hours=8))
+          def ver(raw):
+              return str(json.loads(raw).get('version', '')).lstrip('v')
+          text = open('version.json', encoding='utf-8').read()
+          data = json.loads(text)
+          current = ver(text)
+          log = subprocess.run(['git', 'log', '--format=%H %cI', '--', 'version.json'], capture_output=True, text=True, check=True).stdout.split('\n')
+          first = None
+          for line in filter(None, log):  # 新到舊；往回走到版號不同為止
+              sha, stamp = line.split(' ', 1)
+              old = subprocess.run(['git', 'show', f'{sha}:version.json'], capture_output=True, text=True).stdout
+              try:
+                  same = ver(old) == current
+              except ValueError:
+                  same = False
+              if not same:
+                  break
+              first = stamp
+          if not first:
+              raise SystemExit('No commit sets the current version')
+          day = dt.datetime.fromisoformat(first).astimezone(TW).date().isoformat()
+          if data.get('releaseDate') == day:
+              print('releaseDate already', day)
+          else:
+              data['releaseDate'] = day
+              open('version.json', 'w', encoding='utf-8').write(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+              print('releaseDate ->', day)
+          PY
+      - name: Commit if changed
+        run: |
+          if git diff --quiet -- version.json; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          git commit -m "chore: 補上 version.json 的 releaseDate"
+          git push
